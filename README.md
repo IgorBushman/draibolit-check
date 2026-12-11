@@ -25,7 +25,7 @@ jobs:
     if: github.event.deployment_status.state == 'success'
     runs-on: ubuntu-latest
     steps:
-      - uses: IgorBushman/draibolit-check@v1
+      - uses: IgorBushman/draibolit-check@v1.0.0
         with:
           url: ${{ github.event.deployment_status.environment_url }}
           min-score: 60        # fail below this health score (0 = never)
@@ -42,7 +42,7 @@ jobs:
   checkup:
     runs-on: ubuntu-latest
     steps:
-      - uses: IgorBushman/draibolit-check@v1
+      - uses: IgorBushman/draibolit-check@v1.0.0
         with:
           url: https://example.com
 ```
