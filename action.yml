@@ -1,0 +1,45 @@
+name: 'Dr. AIbolit website checkup'
+description: 'Health check for a deployed site: speed, JS errors, broken links, mobile layout, SEO, security headers and leaked secret keys.'
+author: 'Igor Bushmakin (Dr. AIbolit)'
+branding:
+  icon: 'activity'
+  color: 'red'
+inputs:
+  url:
+    description: 'Public URL to check, e.g. https://example.com or a preview deployment URL'
+    required: true
+  min-score:
+    description: 'Fail the job if the health score (0–100) is below this value. 0 = never fail on score.'
+    required: false
+    default: '0'
+  fail-on-leaks:
+    description: 'Fail the job when secret keys (Supabase service_role, Stripe live, OpenAI, AWS, …) are found in the served JavaScript'
+    required: false
+    default: 'true'
+outputs:
+  score:
+    description: 'Health score 0–100'
+    value: ${{ steps.check.outputs.score }}
+  critical:
+    description: 'Number of critical findings'
+    value: ${{ steps.check.outputs.critical }}
+runs:
+  using: 'composite'
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+    - name: Install checker
+      shell: bash
+      run: |
+        cd "$GITHUB_ACTION_PATH"
+        npm ci --omit=dev --no-audit --no-fund
+        npx playwright install --with-deps chromium
+    - name: Run checkup
+      id: check
+      shell: bash
+      env:
+        INPUT_URL: ${{ inputs.url }}
+        INPUT_MIN_SCORE: ${{ inputs.min-score }}
+        INPUT_FAIL_ON_LEAKS: ${{ inputs.fail-on-leaks }}
+      run: node "$GITHUB_ACTION_PATH/run.js"

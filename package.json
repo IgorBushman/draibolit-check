@@ -1,0 +1,11 @@
+{
+  "name": "draibolit-check",
+  "version": "1.0.0",
+  "description": "GitHub Action: health checkup for a deployed website — speed, JavaScript errors, broken links, mobile layout, SEO, security headers and leaked secret keys.",
+  "main": "run.js",
+  "license": "MIT",
+  "private": true,
+  "engines": { "node": ">=20" },
+  "scripts": { "test": "node test/action.test.js" },
+  "dependencies": { "playwright": "1.65.2" }
+}
