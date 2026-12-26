@@ -69,7 +69,8 @@ Only the given page is checked, without logging in. The checker refuses private 
 ## Need help fixing what it found?
 
 - Free fix guides: https://draibolit.vercel.app/guides
+- The same check in a browser, no sign-up: https://draibolit.vercel.app/check?src=en-gh
 - Free scan in Telegram: https://t.me/draibolit_bot?start=en-gh_market
-- Bug fixing and QA for AI-built apps (Lovable, Bolt, Cursor, v0): https://draibolit.vercel.app
+- Want a human to fix it? Small fixes $49, others from $80. You get the exact price before any work starts: https://draibolit.vercel.app/request?src=en-gh
 
 MIT License.
