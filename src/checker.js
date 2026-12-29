@@ -1,71 +1,43 @@
 // Express site "checkup": loads a page in desktop and mobile Chromium and collects symptoms.
-const { chromium } = require('playwright');
-const dns = require('node:dns').promises;
-const net = require('node:net');
 const { t } = require('./i18n');
-const { scanLeaks } = require('./leaks');
+const { scanLeaks, MAX_SCRIPT_BYTES, MAX_TOTAL_BYTES } = require('./leaks');
+const { normalizeUrl, isPrivateIp, assertPublicHost, safeFetch, cancelBody } = require('./netguard');
 
 const NAV_TIMEOUT = Number(process.env.NAV_TIMEOUT_MS || 30000);
 const MAX_LINKS = Number(process.env.MAX_LINKS || 25);
+const MAX_COLLECTED_SCRIPTS = 80;
 
-function normalizeUrl(input) {
-  let s = String(input || '').trim();
-  const m = s.match(/(https?:\/\/[^\s]+|(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s]*)?)/i);
-  if (!m) return null;
-  s = m[1];
-  if (!/^https?:\/\//i.test(s)) s = 'https://' + s;
-  try {
-    const u = new URL(s);
-    if (!['http:', 'https:'].includes(u.protocol)) return null;
-    return u;
-  } catch {
-    return null;
-  }
+const withoutHash = (href) => href.replace(/#.*$/, '');
+
+async function withDeadline(ms, job) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), ms);
+  try { return await job(ctrl.signal); } finally { clearTimeout(timer); }
 }
 
-function isPrivateIp(ip) {
-  if (net.isIPv4(ip)) {
-    const [a, b] = ip.split('.').map(Number);
-    return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) ||
-      (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
-      (a === 100 && b >= 64 && b <= 127) || a >= 224;
-  }
-  const v = ip.toLowerCase();
-  return v === '::1' || v === '::' || v.startsWith('fc') || v.startsWith('fd') ||
-    v.startsWith('fe80') || v.startsWith('::ffff:127.') || v.startsWith('::ffff:10.') ||
-    v.startsWith('::ffff:192.168.');
-}
-
-// Blocks checks of internal addresses (SSRF protection) unless explicitly allowed for local tests.
-async function assertPublicHost(url) {
-  if (process.env.ALLOW_PRIVATE_HOSTS === '1') return;
-  const host = url.hostname.replace(/^\[|\]$/g, '');
-  if (host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
-    throw new Error('PRIVATE_HOST');
-  }
-  const addrs = net.isIP(host) ? [{ address: host }] : await dns.lookup(host, { all: true });
-  if (!addrs.length || addrs.some((a) => isPrivateIp(a.address))) throw new Error('PRIVATE_HOST');
-}
-
-async function checkLinks(links) {
+async function checkLinks(input) {
+  const links = [...new Set(input.map(withoutHash))];
   const results = [];
   let i = 0;
   async function worker() {
     while (i < links.length) {
       const link = links[i++];
-      const ctrl = new AbortController();
-      const t = setTimeout(() => ctrl.abort(), 8000);
       try {
-        let res = await fetch(link, { method: 'HEAD', redirect: 'follow', signal: ctrl.signal });
-        if (res.status === 405 || res.status === 403 || res.status === 501) {
-          res = await fetch(link, { method: 'GET', redirect: 'follow', signal: ctrl.signal });
-        }
+        const status = await withDeadline(8000, async (signal) => {
+          let res = await safeFetch(link, { method: 'HEAD', signal });
+          await cancelBody(res);
+          // Many servers answer HEAD wrongly: only what GET also refuses is broken.
+          if (res.status >= 400) {
+            res = await safeFetch(link, { method: 'GET', signal });
+            await cancelBody(res);
+          }
+          return res.status;
+        });
         // 401/403/429 usually mean bot protection (Cloudflare, Upwork…), not a dead page: don't flag them.
-        if (res.status >= 400 && ![401, 403, 429].includes(res.status)) results.push({ link, status: res.status });
-      } catch {
-        results.push({ link, status: 'no response' });
-      } finally {
-        clearTimeout(t);
+        if (status >= 400 && ![401, 403, 429].includes(status)) results.push({ link, status });
+      } catch (e) {
+        // A public page linking to localhost or an internal address is broken for every visitor.
+        results.push({ link, status: e && e.code === 'PRIVATE_HOST' ? 'private address' : 'no response' });
       }
     }
   }
@@ -73,13 +45,45 @@ async function checkLinks(links) {
   return results;
 }
 
-async function inspect(browser, url, mobile, { collectScripts = false } = {}) {
+// robots.txt and sitemap.xml. Single-page apps answer "200 text/html" to any address: the file is still missing.
+async function checkTextAssetMissing(url) {
+  try {
+    return await withDeadline(8000, async (signal) => {
+      const res = await safeFetch(url, { method: 'GET', signal });
+      await cancelBody(res);
+      if ([401, 403, 429].includes(res.status)) return false;
+      return res.status >= 400 || /text\/html/i.test(res.headers.get('content-type') || '');
+    });
+  } catch {
+    return true;
+  }
+}
+
+// Stops requests to non-public addresses early and by name. The gate (src/gate.js) is what redirects cannot get past.
+function requestFilter() {
+  const verdicts = new Map(); // hostname -> Promise<boolean>, for one run
+  const allowed = (href) => {
+    let u;
+    try { u = new URL(href); } catch { return Promise.resolve(false); }
+    if (!['http:', 'https:'].includes(u.protocol)) return Promise.resolve(false);
+    if (!verdicts.has(u.hostname)) verdicts.set(u.hostname, assertPublicHost(u).then(() => true, (e) => e.code !== 'PRIVATE_HOST')); // a DNS error is reported by the browser itself
+    return verdicts.get(u.hostname);
+  };
+  return async (route) => {
+    const href = route.request().url();
+    if (/^(data|blob|about):/i.test(href) || await allowed(href)) return route.continue();
+    return route.abort('blockedbyclient');
+  };
+}
+
+async function inspect(browser, url, mobile, { collectScripts = false, filter = requestFilter() } = {}) {
   const context = await browser.newContext(mobile
     ? { viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2,
         userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1 DrAIbolitBot' }
     : { viewport: { width: 1366, height: 800 },
         userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36 DrAIbolitBot' });
   const page = await context.newPage();
+  await page.route('**/*', filter);
   const consoleErrors = [];
   const failedRequests = [];
   const mixed = new Set();
@@ -96,10 +100,18 @@ async function inspect(browser, url, mobile, { collectScripts = false } = {}) {
   const resources = [];
   // Script bodies for the passive leak scan (desktop pass only).
   const scriptJobs = [];
+  let collected = 0;
   if (collectScripts) {
     page.on('response', (r) => {
       if (r.request().resourceType() !== 'script' || r.status() >= 400) return;
-      scriptJobs.push(r.text().then((text) => ({ url: r.url(), text })).catch(() => null));
+      if (scriptJobs.length >= MAX_COLLECTED_SCRIPTS || Number(r.headers()['content-length'] || 0) > MAX_SCRIPT_BYTES) return;
+      scriptJobs.push((async () => {
+        if (collected >= MAX_TOTAL_BYTES) return null;
+        const text = await r.text();
+        if (text.length > MAX_SCRIPT_BYTES || collected + text.length > MAX_TOTAL_BYTES) return null;
+        collected += text.length;
+        return { url: r.url(), text };
+      })().catch(() => null));
     });
   }
   page.on('requestfinished', async (r) => {
@@ -175,16 +187,22 @@ async function runCheck(input, { executablePath } = {}) {
   const url = normalizeUrl(input);
   if (!url) throw new Error('BAD_URL');
   await assertPublicHost(url);
-  const browser = await chromium.launch({
+  // Loaded here, not at the top: unit tests run without a browser installed.
+  const { chromium } = require('playwright');
+  const { gated } = require('./gate');
+  const browser = await chromium.launch(await gated({
     executablePath: executablePath || process.env.CHROMIUM_PATH || undefined,
-    args: ['--no-sandbox', '--disable-dev-shm-usage'],
-  });
+    // GitHub runners often cannot start Chromium's own sandbox. Set CHROMIUM_SANDBOX=1 where it works.
+    chromiumSandbox: process.env.CHROMIUM_SANDBOX === '1',
+    args: [...(process.env.CHROMIUM_SANDBOX === '1' ? [] : ['--no-sandbox']), '--disable-dev-shm-usage'],
+  }));
   try {
-    const desktop = await inspect(browser, url, false, { collectScripts: true });
+    const filter = requestFilter();
+    const desktop = await inspect(browser, url, false, { collectScripts: true, filter });
     if (desktop.error) return { url, error: desktop.error };
-    const mobile = await inspect(browser, url, true);
+    const mobile = await inspect(browser, url, true, { filter });
     const origin = new URL(desktop.finalUrl).origin;
-    const toCheck = desktop.links
+    const toCheck = [...new Set(desktop.links.map(withoutHash))]
       .filter((l) => !/^https?:\/\/[^/]*(facebook|instagram|linkedin|twitter|x\.com|t\.me|wa\.me)/i.test(l))
       .sort((a, b) => (b.startsWith(origin) ? 1 : 0) - (a.startsWith(origin) ? 1 : 0))
       .slice(0, MAX_LINKS);
@@ -193,8 +211,8 @@ async function runCheck(input, { executablePath } = {}) {
     let noFavicon = false;
     if (!desktop.iconLink) noFavicon = (await checkLinks([origin + '/favicon.ico'])).length > 0;
     const [robotsMissing, sitemapMissing] = await Promise.all([
-      checkLinks([origin + '/robots.txt']).then((x) => x.length > 0),
-      checkLinks([origin + '/sitemap.xml']).then((x) => x.length > 0),
+      checkTextAssetMissing(origin + '/robots.txt'),
+      checkTextAssetMissing(origin + '/sitemap.xml'),
     ]);
     const leaks = await scanLeaks(desktop.scripts || []).catch(() => ({ findings: [], exposedMaps: [], supabase: { urls: [], anonKeys: [], tables: [] } }));
     delete desktop.scripts; // don't keep megabytes of JS around
@@ -211,7 +229,7 @@ function diagnose(r, lang = 'ru') {
   const warn = [];
   const ok = [];
   const d = r.desktop;
-  const m = r.mobile.error ? null : r.mobile;
+  const m = r.mobile && !r.mobile.error ? r.mobile : null;
   const sec = (ms) => (ms / 1000).toFixed(1);
   const codes = []; // finding codes, used by the deep report to attach fixes
   const items = []; // { level, code, text } in the order found
@@ -220,7 +238,8 @@ function diagnose(r, lang = 'ru') {
   if (d.status && d.status >= 400) add(crit, 'httpError', f.httpError(d.status));
   if (!d.finalUrl.startsWith('https://')) add(crit, 'noHttps', f.noHttps);
   else ok.push(f.https);
-  if (d.mixed.length) add(warn, 'mixed', f.mixed(d.mixed.length));
+  const mixed = new Set([...d.mixed, ...(m && m.mixed ? m.mixed : [])]);
+  if (mixed.size) add(warn, 'mixed', f.mixed(mixed.size));
 
   const errs = [...new Set([...d.consoleErrors, ...(m ? m.consoleErrors : [])])];
   if (errs.length) add(crit, 'jsErrors', f.jsErrors(errs.length));
@@ -293,4 +312,4 @@ function diagnose(r, lang = 'ru') {
   return { crit, warn, ok, codes, items, score, errorsSample: errs.slice(0, 3), brokenSample: r.brokenLinks.slice(0, 3), leaks: lk.findings.map((x) => ({ kind: x.kind, level: x.level, masked: x.masked })) };
 }
 
-module.exports = { runCheck, diagnose, normalizeUrl, isPrivateIp };
+module.exports = { runCheck, diagnose, checkLinks, checkTextAssetMissing, requestFilter, normalizeUrl, isPrivateIp };

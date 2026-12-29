@@ -6,6 +6,6 @@
   "license": "MIT",
   "private": true,
   "engines": { "node": ">=20" },
-  "scripts": { "test": "node test/action.test.js" },
+  "scripts": { "test": "node test/action.test.js && node test/security.test.js", "test:browser": "node test/browser.test.js" },
   "dependencies": { "playwright": "1.65.2" }
 }
