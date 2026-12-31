@@ -52,8 +52,8 @@ jobs:
 | Input | Default | Description |
 |---|---|---|
 | `url` | — | Public URL to check (required) |
-| `min-score` | `0` | Fail the job if the health score is below this value |
-| `fail-on-leaks` | `true` | Fail the job if secret keys are found in the served JavaScript |
+| `min-score` | `0` | Fail the job if the health score is below this value. A number from 0 to 100, anything else is an error |
+| `fail-on-leaks` | `true` | Fail the job if secret keys are found in the served JavaScript. `true` or `false`, anything else is an error |
 
 ## Outputs
 
@@ -64,7 +64,9 @@ jobs:
 
 ## Limits
 
-Only the given page is checked, without logging in. The checker refuses private and local addresses. Key values are masked in the report.
+Only the given page is checked, without logging in. Key values are masked in the report.
+
+The page under check can send the checker anywhere, so private, local and cloud-metadata addresses are refused everywhere: in the URL itself, after redirects, in links, scripts and source maps, and for everything the browser opens. Chromium's own sandbox is off by default because many runners cannot start it; set the environment variable `CHROMIUM_SANDBOX: '1'` where it works.
 
 ## Need help fixing what it found?
 
