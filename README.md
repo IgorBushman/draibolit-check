@@ -12,6 +12,10 @@ A GitHub Action that gives your deployed site a 1-minute health checkup after ev
 
 The result is a 0–100 health score with the issues ranked, written to the job summary.
 
+## Why it matters
+
+Small engineering teams, solo founders, and open-source maintainers often ship web apps and documentation sites without a dedicated QA or security team, so leaked API keys, missing security headers, broken links, or mobile layout bugs can easily reach production unnoticed. `draibolit-check` brings automated post-deploy verification into any GitHub Actions workflow using a real Playwright Chromium browser with no external services or sign-up required. It catches critical issues—including exposed client-side credentials (Supabase, Stripe, OpenAI, Anthropic, AWS, GitHub), public source maps, console errors, and layout overflow—before users encounter them. Over the past months, the project shipped its `v1.0.0` initial release and the `v1.0.1` security hardening update, adding strict SSRF protection across redirects and browser navigation, stricter input validation, safer masked reporting, and automated unit and browser test suites in CI. Because it runs completely self-contained under the MIT License, any repository can adopt it in minutes to keep web deployments safer and healthier by default.
+
 ## Usage
 
 Check every successful deployment (Vercel, Netlify and others report deployments to GitHub):
@@ -25,7 +29,7 @@ jobs:
     if: github.event.deployment_status.state == 'success'
     runs-on: ubuntu-latest
     steps:
-      - uses: IgorBushman/draibolit-check@v1.0.0
+      - uses: IgorBushman/draibolit-check@v1.0.1
         with:
           url: ${{ github.event.deployment_status.environment_url }}
           min-score: 60        # fail below this health score (0 = never)
@@ -42,7 +46,7 @@ jobs:
   checkup:
     runs-on: ubuntu-latest
     steps:
-      - uses: IgorBushman/draibolit-check@v1.0.0
+      - uses: IgorBushman/draibolit-check@v1.0.1
         with:
           url: https://example.com
 ```
@@ -67,6 +71,11 @@ jobs:
 Only the given page is checked, without logging in. Key values are masked in the report.
 
 The page under check can send the checker anywhere, so private, local and cloud-metadata addresses are refused everywhere: in the URL itself, after redirects, in links, scripts and source maps, and for everything the browser opens. Chromium's own sandbox is off by default because many runners cannot start it; set the environment variable `CHROMIUM_SANDBOX: '1'` where it works.
+
+## Contributing & Security
+
+- Contributions, bug reports, and feature ideas are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) and our [Code of Conduct](CODE_OF_CONDUCT.md).
+- To report a security issue privately, please see [SECURITY.md](SECURITY.md).
 
 ## Need help fixing what it found?
 
